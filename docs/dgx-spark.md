@@ -74,12 +74,13 @@ cd /srv/docker/pdf-to-markdown/source &&
 test "$(uname -m)" = aarch64 &&
 test "$(git rev-parse HEAD)" = "$PDF2MD_RELEASE" &&
 docker build --platform linux/arm64 -t "pdf-to-markdown-web:$PDF2MD_RELEASE" ./frontend &&
+sh frontend/tests/production-image.test.sh "pdf-to-markdown-web:$PDF2MD_RELEASE" &&
 docker build --platform linux/arm64 -t "pdf-to-markdown-api:$PDF2MD_RELEASE-cpu" ./backend &&
 docker image inspect --format '{{.Os}}/{{.Architecture}} {{.Id}} user={{.Config.User}} {{json .RepoTags}}' \
   "pdf-to-markdown-web:$PDF2MD_RELEASE" "pdf-to-markdown-api:$PDF2MD_RELEASE-cpu"
 ```
 
-Expect two `linux/arm64` images with the approved SHA in the tags. Stop if a dependency fails, an image is missing, or an architecture differs. The builds install dependencies inside the images.
+Expect two `linux/arm64` images with the approved SHA in the tags. The production image check runs the built web image in a disposable container with no published port or external network. It discovers the hashed PDF.js worker and checks for `Content-Type: application/javascript` over HTTP. Stop if the check, either build, or the architecture check fails.
 
 ## 4. Deploy the Portainer stack
 
@@ -176,6 +177,68 @@ git fetch origin &&
 git switch --detach "$PDF2MD_RELEASE" &&
 test "$(git rev-parse HEAD)" = "$PDF2MD_RELEASE"
 ```
+
+### Frontend-only update
+
+**DGX SPARK SSH TERMINAL.** After publishing the approved frontend fix, replace the placeholder with its full commit SHA and paste this block in Bash. It tests the ARM64 image before replacing `web`. The Compose override selects only the new web image and keeps the running web container's request-size limits.
+
+```bash
+(
+  set -euo pipefail
+  cd /srv/docker/pdf-to-markdown/source
+  pdf2md_frontend_sha='<approved-frontend-commit-sha>'
+  [[ "$pdf2md_frontend_sha" =~ ^[0-9a-f]{40}$ ]]
+  test "$(uname -m)" = aarch64
+  test -z "$(git status --porcelain)"
+
+  service_id() {
+    docker ps -q --filter label=com.docker.compose.project=pdf-to-markdown \
+      --filter "label=com.docker.compose.service=$1"
+  }
+  pdf2md_api="$(service_id api)"
+  pdf2md_web="$(service_id web)"
+  pdf2md_api_started="$(docker inspect -f '{{.State.StartedAt}}' "$pdf2md_api")"
+  pdf2md_api_image="$(docker inspect -f '{{.Config.Image}}' "$pdf2md_api")"
+  [[ "$pdf2md_api_image" =~ ^pdf-to-markdown-api:([0-9a-f]{40})-cpu$ ]]
+  export PDF2MD_RELEASE="${BASH_REMATCH[1]}"
+  PDF2MD_MAX_UPLOAD_REQUEST_BYTES="$(docker exec "$pdf2md_web" printenv PDF2MD_MAX_UPLOAD_REQUEST_BYTES)"
+  PDF2MD_MAX_EDIT_REQUEST_BYTES="$(docker exec "$pdf2md_web" printenv PDF2MD_MAX_EDIT_REQUEST_BYTES)"
+  export PDF2MD_MAX_UPLOAD_REQUEST_BYTES PDF2MD_MAX_EDIT_REQUEST_BYTES
+
+  git fetch origin
+  git switch --detach "$pdf2md_frontend_sha"
+  pdf2md_image="pdf-to-markdown-web:$pdf2md_frontend_sha"
+  docker build --platform linux/arm64 -t "$pdf2md_image" ./frontend
+  test "$(docker image inspect -f '{{.Os}}/{{.Architecture}}' "$pdf2md_image")" = linux/arm64
+  sh frontend/tests/production-image.test.sh "$pdf2md_image"
+
+  docker compose -p pdf-to-markdown -f compose.yaml -f - up -d \
+    --no-deps --pull never --wait --wait-timeout 120 web <<EOF
+services:
+  web:
+    image: $pdf2md_image
+EOF
+
+  test "$(service_id api)" = "$pdf2md_api"
+  test "$(docker inspect -f '{{.State.StartedAt}}' "$pdf2md_api")" = "$pdf2md_api_started"
+  pdf2md_web="$(service_id web)"
+  test "$(docker inspect -f '{{.Config.Image}}' "$pdf2md_web")" = "$pdf2md_image"
+  pdf2md_worker="$(docker exec "$pdf2md_web" sh -c '
+    set -- /usr/share/nginx/html/assets/pdf.worker.min-*.mjs
+    [ "$#" -eq 1 ] && [ -f "$1" ] && basename "$1"
+  ')"
+  pdf2md_headers="$(curl -fsSI "http://127.0.0.1:8085/assets/$pdf2md_worker")"
+  printf '%s\n' "$pdf2md_headers"
+  printf '%s\n' "$pdf2md_headers" | tr -d '\r' |
+    grep -Ei '^Content-Type:[[:space:]]*application/javascript([[:space:]]*;.*)?$'
+  curl -fsS http://127.0.0.1:8085/api/health
+  curl -fsS http://127.0.0.1:8085/api/engines
+)
+```
+
+Once the block passes, refresh the browser through the existing tunnel and open a public PDF to confirm the viewer renders it. The running stack has a new web image while Portainer retains its saved release. A subsequent Portainer stack update with that old release can restore the previous web image, so use the full-stack release procedure when you next intend to update both images.
+
+### Remove the application
 
 **PORTAINER WEB INTERFACE.** To remove the application, select only `pdf-to-markdown` in **Stacks** and click **Remove**. This removes the pilot containers and network. Leave any volume-deletion option off.
 
