@@ -1,5 +1,6 @@
 from collections import defaultdict
 from importlib.metadata import PackageNotFoundError, version
+from os import getenv
 from pathlib import Path
 from threading import local
 from typing import TYPE_CHECKING
@@ -166,6 +167,18 @@ class DoclingAdapter(ConversionEngine):
             if hasattr(options, 'use_embedded_picture_images'):
                 options.use_embedded_picture_images = True
             options.enable_remote_services = False
+            model_dir = getenv('PDF2MD_RAPIDOCR_MODEL_DIR')
+            if model_dir and options.accelerator_options.device == 'cpu':
+                from docling.datamodel.pipeline_options import RapidOcrOptions
+
+                auto = options.ocr_options
+                options.ocr_options = RapidOcrOptions(
+                    backend='torch',
+                    lang=auto.lang,
+                    mode=auto.mode,
+                    replace_broken_text_layer=auto.replace_broken_text_layer,
+                    rapidocr_params={'Global.model_root_dir': model_dir},
+                )
             converter = converter_class(
                 allowed_formats=[input_format.PDF],
                 format_options={input_format.PDF: pdf_option(pipeline_options=options)},

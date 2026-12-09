@@ -91,6 +91,43 @@ class FigureFilenameTests(unittest.TestCase):
 
 
 class DoclingAdapterTests(unittest.TestCase):
+    def test_cpu_image_routes_rapidocr_models_to_persistent_cache(self):
+        from docling.datamodel.accelerator_options import AcceleratorOptions
+        from docling.datamodel.pipeline_options import OcrAutoOptions, OcrMode, PdfPipelineOptions, RapidOcrOptions
+
+        model_dir = '/home/pdf2md/.cache/rapidocr'
+        for device, cache in [('cpu', model_dir), ('cpu', None), ('cuda', model_dir)]:
+            env = {'PDF2MD_RAPIDOCR_MODEL_DIR': cache} if cache is not None else {}
+            with self.subTest(device=device, cache=cache), patch.dict('os.environ', env, clear=True):
+                auto = OcrAutoOptions(
+                    lang=['iso:en'], mode=OcrMode.FULL_PAGE, replace_broken_text_layer=True,
+                )
+                options = PdfPipelineOptions(
+                    accelerator_options=AcceleratorOptions(device=device), ocr_options=auto,
+                )
+                pdf_option = Mock()
+                converter = Mock(return_value=Mock(convert=Mock(return_value=SimpleNamespace(
+                    status='partial_success',
+                ))))
+                runtime = (SimpleNamespace(PDF='pdf'), Mock(return_value=options), converter,
+                           pdf_option, Mock(), Mock())
+                with patch('app.engines.docling._load_runtime', return_value=runtime):
+                    with self.assertRaisesRegex(EngineError, 'could not convert every page'):
+                        DoclingAdapter(EngineConfig()).convert(Path('input.pdf'), Path('.'))
+
+                pdf_option.assert_called_once_with(pipeline_options=options)
+                self.assertTrue(options.do_ocr)
+                self.assertFalse(options.enable_remote_services)
+                if device == 'cpu' and cache:
+                    self.assertEqual(options.ocr_options, RapidOcrOptions(
+                        backend='torch', lang=auto.lang, mode=auto.mode,
+                        replace_broken_text_layer=True,
+                        rapidocr_params={'Global.model_root_dir': model_dir},
+                    ))
+                else:
+                    self.assertIsInstance(options.ocr_options, OcrAutoOptions)
+                    self.assertEqual(options.ocr_options, auto)
+
     def test_incomplete_docling_result_is_not_published(self):
         document = Mock(pages={1: None})
         result = SimpleNamespace(document=document, status='partial_success')

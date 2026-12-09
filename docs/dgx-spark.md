@@ -238,6 +238,95 @@ EOF
 
 Once the block passes, refresh the browser through the existing tunnel and open a public PDF to confirm the viewer renders it. The running stack has a new web image while Portainer retains its saved release. A subsequent Portainer stack update with that old release can restore the previous web image, so use the full-stack release procedure when you next intend to update both images.
 
+### Backend-only update
+
+On the Spark, RapidOCR attempted to download OCR weights into its Python package directory and received `PermissionError` as UID 10001. The backend image now sets `PDF2MD_RAPIDOCR_MODEL_DIR=/home/pdf2md/.cache/rapidocr`. With `DOCLING_DEVICE=cpu`, RapidOCR creates this directory on first use inside the existing model volume and caches its detection, classification and recognition weights and recognition dictionary there.
+
+**MACBOOK TERMINAL.** From the repository root, review the patch and run the backend suite. Publish the approved patch only after approval to commit and push.
+
+```bash
+git status --short
+git diff --check
+git diff
+(sed -n '1,240p' backend/tests/smoke_docling_cpu.py && sed -n '1,180p' backend/tests/production-image.test.sh)
+(cd backend && .venv/bin/python -m unittest discover -s tests -v)
+```
+
+For the RapidOCR correction, after approval:
+
+```bash
+git add -- backend/Dockerfile backend/app/engines/docling.py \
+  backend/tests/test_engines.py backend/tests/smoke_docling_cpu.py \
+  backend/tests/production-image.test.sh docs/dgx-spark.md PROJECT.md
+git diff --cached --check
+git diff --cached
+git commit -m "Store CPU RapidOCR models in the persistent cache" &&
+  git push origin HEAD:main &&
+  git rev-parse HEAD
+```
+
+**DGX SPARK SSH TERMINAL.** Replace the placeholder with the published commit SHA. Run the smoke test before opening the Portainer editor.
+
+```bash
+(
+  set -euo pipefail
+  cd /srv/docker/pdf-to-markdown/source
+  pdf2md_sha='<approved-commit-sha>'
+  [[ "$pdf2md_sha" =~ ^[0-9a-f]{40}$ ]]
+  test "$(uname -m)" = aarch64
+  test -z "$(git status --porcelain)"
+  git fetch origin main
+  git merge-base --is-ancestor "$pdf2md_sha" FETCH_HEAD
+  git switch --detach "$pdf2md_sha"
+  pdf2md_image="pdf-to-markdown-api:$pdf2md_sha-cpu"
+  docker build --platform linux/arm64 -t "$pdf2md_image" ./backend
+  sh backend/tests/production-image.test.sh "$pdf2md_image"
+)
+```
+
+The smoke test runs a public USGS text PDF and a generated image-only scan through the image's FastAPI job flow and checks Markdown, ZIP integrity and the four OCR cache artifacts. It uses a disposable model volume and temporary job storage. A second container repeats both conversions with the same volume and `--network none`. Cleanup targets only Docker resources bearing this run's unique smoke label and its temporary fixture. Stop if either run or cleanup fails. For other backend releases, use the same smoke command with the candidate ARM64 CPU image tag.
+
+**DGX SPARK SSH TERMINAL.** With the application idle, capture the current web and unrelated services in one shell session:
+
+```bash
+pdf2md_snapshot() {
+  docker inspect -f '{{.Name}} {{.Id}} {{.State.StartedAt}} {{.State.Status}} {{.Config.Image}} {{json .NetworkSettings.Ports}}' \
+    pdf-to-markdown-web-1 openwebui ollama live-vlm-webui nginx portainer
+}
+pdf2md_before="$(pdf2md_snapshot)"
+printf '%s\n' "$pdf2md_before"
+docker inspect -f '{{.Config.Image}} {{json .Mounts}}' pdf-to-markdown-api-1
+docker exec pdf-to-markdown-api-1 printenv HF_HUB_OFFLINE
+```
+
+**PORTAINER WEB INTERFACE.** Open **Stacks → pdf-to-markdown → Editor**. The saved web image must resolve to the running `pdf-to-markdown-web:a0298a0920da6f09a5b8c7e00a52e61f46548fd0`. If the editor still shows the release before the frontend-only update, pin `web.image` to this running tag. Set `api.image` to the full new `pdf-to-markdown-api:<approved-commit-sha>-cpu` tag. Keep the shared release variable, actual frontend port binding, and existing settings and volume definitions. Use `PDF2MD_HF_OFFLINE=0` for initial provisioning. Keep re-pulling off and select **Update the stack**.
+
+**DGX SPARK SSH TERMINAL.** After the backend becomes healthy, check the image, mounts, API proxy and service identities. Repeat these commands after the offline setting change.
+
+```bash
+diff -u <(printf '%s\n' "$pdf2md_before") <(pdf2md_snapshot)
+docker inspect -f '{{.Config.Image}} {{.State.Health.Status}} {{json .Mounts}}' pdf-to-markdown-api-1
+docker exec pdf-to-markdown-web-1 wget -qO- http://127.0.0.1:8080/api/health
+docker exec pdf-to-markdown-web-1 wget -qO- http://127.0.0.1:8080/api/engines
+```
+
+**MACBOOK TERMINAL.** Prepare public validation files for the browser:
+
+```bash
+pdf2md_fixtures="$(mktemp -d)"
+curl -fsSL https://pubs.usgs.gov/fs/2011/3001/pdf/fs2011-3001.pdf \
+  -o "$pdf2md_fixtures/streamgage.pdf"
+backend/.venv/bin/python backend/tests/smoke_docling_cpu.py \
+  --write-scan "$pdf2md_fixtures/inspection-scan.pdf"
+printf '%s\n' "$pdf2md_fixtures"
+```
+
+**WEB BROWSER.** Open the app at its existing address. Convert both files and check that every page appears, the scan reads “INSPECTION REPORT,” the USGS figures render, and the ZIPs contain the corresponding Markdown, metadata and assets. On the Spark, check the production cache with `docker exec pdf-to-markdown-api-1 ls -ln /home/pdf2md/.cache/rapidocr`. In Portainer, set `PDF2MD_HF_OFFLINE=1` and update the same stack with re-pulling off. Repeat both browser conversions and verify that an earlier job still exports.
+
+Hugging Face offline mode does not restrict RapidOCR's ModelScope downloads. An absent or invalid OCR weight can still trigger a network request. The network-disabled smoke run checks cache reuse for these fixtures. The deployed bridge retains its normal network behavior.
+
+**ROLLBACK IN PORTAINER.** Restore `api.image` to `pdf-to-markdown-api:e6471e9f568271ae00e5bb327c6a3ab692c30226-cpu` and restore the pre-update offline value if needed. Update the existing stack with re-pulling off, retain both volumes, and repeat the identity and health checks. This previous image can still encounter the original OCR permission error.
+
 ### Remove the application
 
 **PORTAINER WEB INTERFACE.** To remove the application, select only `pdf-to-markdown` in **Stacks** and click **Remove**. This removes the pilot containers and network. Leave any volume-deletion option off.
