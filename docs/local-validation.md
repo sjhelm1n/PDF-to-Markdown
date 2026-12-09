@@ -12,31 +12,39 @@ The November 25 baseline used an Intel Mac running macOS 15.7.9. The real Doclin
 
 The system Python 3.13 had no compatible upstream PyTorch wheel. In a dedicated Python 3.12 environment, conda-forge supplied CPU PyTorch and the Intel Mac PDF parser. The available Intel `openjpeg` package in the test environment was affected by OSV-2025-219. For the rerun, an OpenJPEG build from the same fixed revision used by Docling Parse replaced the library in the dedicated environment. This matters for the conda builds of both Docling Parse and Pillow, which link dynamically to it. [PyTorch Intel Mac build announcement](https://dev-discuss.pytorch.org/t/pytorch-macos-x86-builds-deprecation-starting-january-2024/1690) · [OpenJPEG advisory](https://osv.dev/vulnerability/OSV-2025-219) · [Docling Parse native dependency pin](https://raw.githubusercontent.com/docling-project/docling-parse/v7.24.2/cmake/extlib_openjpeg.cmake).
 
-```bash
-pdf2md_env=/absolute/path/to/new-test-env
-micromamba create -p "$pdf2md_env" --override-channels -c conda-forge \
-  python=3.12 pip pytorch=2.14.1 torchvision=0.29.2 docling-parse=7.24.2
-"$pdf2md_env/bin/python" -m pip install -r backend/requirements.txt
-"$pdf2md_env/bin/python" -m pip check
-```
-
-Use a vetted patched OpenJPEG build in this environment before running Docling. If the package manager still supplies the affected 2.5.4 build, the local validation used the following build in a disposable environment. CMake and the macOS command-line developer tools are needed for this optional build.
+Run these two blocks in the same terminal from the repository root to set up a fresh `backend/.venv`. Install the macOS command-line developer tools first if needed with `xcode-select --install`. Micromamba and its package cache go in a temporary directory. [Micromamba installation](https://mamba.readthedocs.io/en/latest/installation/micromamba-installation.html#manual-installation)
 
 ```bash
-pdf2md_openjpeg=$(mktemp -d)
-curl -fL https://codeload.github.com/uclouvain/openjpeg/tar.gz/d33cbecc \
-  -o "$pdf2md_openjpeg/openjpeg.tar.gz"
-mkdir "$pdf2md_openjpeg/source"
-tar -xzf "$pdf2md_openjpeg/openjpeg.tar.gz" --strip-components 1 -C "$pdf2md_openjpeg/source"
-cmake -S "$pdf2md_openjpeg/source" -B "$pdf2md_openjpeg/build" \
-  -DCMAKE_BUILD_TYPE=Release -DBUILD_CODEC=OFF -DBUILD_TESTING=OFF \
-  -DCMAKE_INSTALL_NAME_DIR=@rpath -DCMAKE_INSTALL_PREFIX="$pdf2md_openjpeg/install"
-cmake --build "$pdf2md_openjpeg/build" --parallel 4
-cmake --install "$pdf2md_openjpeg/build"
-cp "$pdf2md_openjpeg/install/lib/libopenjp2.2.5.4.dylib" "$pdf2md_env/lib/"
+pdf2md_setup=$(mktemp -d)
+pdf2md_env="$PWD/backend/.venv"
+curl -fL https://micro.mamba.pm/api/micromamba/osx-64/latest \
+  -o "$pdf2md_setup/micromamba.tar.bz2" &&
+  tar -xjf "$pdf2md_setup/micromamba.tar.bz2" -C "$pdf2md_setup" bin/micromamba &&
+  "$pdf2md_setup/bin/micromamba" --no-rc --root-prefix "$pdf2md_setup/mamba" \
+    create --yes --prefix "$pdf2md_env" --override-channels -c conda-forge \
+    python=3.12 pip pytorch=2.14.1 torchvision=0.29.2 docling-parse=7.24.2 cmake &&
+  "$pdf2md_env/bin/python" -m pip install -r backend/requirements.txt &&
+  "$pdf2md_env/bin/python" -m pip check
 ```
 
-The patched build still reports `2.5.4`. Keep the source revision with the test record. A package reinstall can restore the older library, so reverify the loaded build after updating the environment.
+Use a vetted patched OpenJPEG build before running Docling. If conda-forge supplies the affected OpenJPEG 2.5.4 build, apply the revision used in local validation.
+
+```bash
+pdf2md_openjpeg="$pdf2md_setup/openjpeg"
+mkdir -p "$pdf2md_openjpeg/source" &&
+  curl -fL https://codeload.github.com/uclouvain/openjpeg/tar.gz/d33cbecc148d3affcdf403211fddc2cc5d442379 \
+    -o "$pdf2md_openjpeg/openjpeg.tar.gz" &&
+  tar -xzf "$pdf2md_openjpeg/openjpeg.tar.gz" --strip-components 1 -C "$pdf2md_openjpeg/source" &&
+  "$pdf2md_env/bin/cmake" -S "$pdf2md_openjpeg/source" -B "$pdf2md_openjpeg/build" \
+    -DCMAKE_BUILD_TYPE=Release -DBUILD_CODEC=OFF -DBUILD_TESTING=OFF \
+    -DCMAKE_INSTALL_NAME_DIR=@rpath -DCMAKE_INSTALL_PREFIX="$pdf2md_openjpeg/install" &&
+  "$pdf2md_env/bin/cmake" --build "$pdf2md_openjpeg/build" --parallel 4 &&
+  "$pdf2md_env/bin/cmake" --install "$pdf2md_openjpeg/build" &&
+  install -S -m 755 "$pdf2md_openjpeg/install/lib/libopenjp2.2.5.4.dylib" \
+    "$pdf2md_env/lib/libopenjp2.2.5.4.dylib"
+```
+
+The patched build still reports `2.5.4`. The version alone is insufficient to verify the patch. A package reinstall can restore the older library, so reverify the loaded build after updating the environment. Continue with the [frontend install and startup steps](../README.md#first-time-setup).
 
 ## Automated baseline results
 

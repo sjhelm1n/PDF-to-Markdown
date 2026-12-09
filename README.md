@@ -12,34 +12,65 @@ Apache-2.0-licensed starter for a self-hosted PDF-to-Markdown review workspace, 
 
 ## Local development
 
-Use Python 3.12 where possible. Intel Mac users can reproduce the tested conda-forge CPU setup in the [local validation report](docs/local-validation.md#intel-mac-setup).
+Use these steps to run FastAPI and Vite from a source checkout. For a container deployment on DGX Spark, skip to [Docker and DGX Spark](#docker-and-dgx-spark).
+
+### First-time setup
+
+Start in the repository root, the directory containing `backend/` and `frontend/`. Use Node.js 22 with npm. Create the backend environment once using the instructions for your platform.
+
+- **Intel Mac** (where `uname -m` prints `x86_64`). Follow the [Intel Mac setup](docs/local-validation.md#intel-mac-setup) to create `backend/.venv` with Python 3.12 and the compatible CPU packages.
+- **Linux AMD64 or ARM64.** With Python 3.12 installed, use the hash-pinned CPU lock.
+
+  ```bash
+  python3.12 -m venv backend/.venv &&
+    backend/.venv/bin/python -m pip install --require-hashes --only-binary=:all: \
+      --extra-index-url https://download.pytorch.org/whl/cpu -r backend/requirements-linux-cpu.lock
+  ```
+
+- **Apple Silicon Mac.** With Python 3.12 installed, use the standard requirements.
+
+  ```bash
+  python3.12 -m venv backend/.venv &&
+    backend/.venv/bin/python -m pip install -r backend/requirements.txt
+  ```
+
+- **Windows PowerShell.** With Python 3.12 and the Python launcher installed, run `py -3.12 -m venv backend/.venv` followed by `& .\backend\.venv\Scripts\python.exe -m pip install -r backend/requirements.txt`.
+
+Then install the frontend dependencies from the repository root.
+
+```bash
+npm --prefix frontend ci
+```
+
+### Start the app
+
+In terminal 1, start FastAPI from the repository root. Calling `.venv/bin/python` directly makes environment activation optional. `APP_DATA=./data` stores jobs under `backend/data/`, and `DOCLING_DEVICE=cpu` selects CPU conversion.
 
 ```bash
 cd backend
-python -m venv .venv
-# Activate the virtual environment for your OS
-pip install -r requirements.txt
-APP_DATA=./data DOCLING_DEVICE=cpu uvicorn app.main:app --reload
+APP_DATA=./data DOCLING_DEVICE=cpu \
+  .venv/bin/python -m uvicorn app.main:app --reload --reload-dir app --port 8000
 ```
 
-For reproducible Python 3.12 installs on Linux AMD64 or ARM64, install the CPU lock in place of `requirements.txt`.
+In Windows PowerShell, use the following from the repository root.
 
-```bash
-pip install --require-hashes --only-binary=:all: \
-  --extra-index-url https://download.pytorch.org/whl/cpu -r requirements-linux-cpu.lock
+```powershell
+Set-Location backend
+$env:APP_DATA = './data'
+$env:DOCLING_DEVICE = 'cpu'
+& .\.venv\Scripts\python.exe -m uvicorn app.main:app --reload --reload-dir app --port 8000
 ```
 
-In another terminal:
+Wait for Uvicorn to report `Application startup complete`. Leave it running and start Vite from the repository root in terminal 2.
 
 ```bash
 cd frontend
-npm ci
 npm run dev
 ```
 
-Browse `http://localhost:5173`. The Vite development proxy forwards `/api` to FastAPI on port 8000. On Windows PowerShell, set `$env:APP_DATA='./data'` and `$env:DOCLING_DEVICE='cpu'` before starting Uvicorn.
+Open [http://localhost:5173](http://localhost:5173) and look for Docling in the engine selector. Keep both terminals running while using the app. The first conversion may download model files if the cache is empty.
 
-If Vite logs `ECONNREFUSED` for `/api/engines`, check that the FastAPI terminal is still running. Open `http://127.0.0.1:8000/api/engines` and confirm it returns JSON, then reload the Vite page.
+If Vite logs `ECONNREFUSED`, check the FastAPI terminal and verify that [the direct engine endpoint](http://127.0.0.1:8000/api/engines) returns JSON. Then reload the page or use `curl -fsS http://127.0.0.1:5173/api/engines` to check the proxy.
 
 ### Upload and job limits
 
@@ -65,14 +96,14 @@ Set `PDF2MD_ENGINES` on the API service to a comma-separated list of engine IDs.
 From the repository root, after installing the existing backend and frontend requirements:
 
 ```bash
-(cd backend && python -m unittest discover -s tests -v)
+(cd backend && .venv/bin/python -m unittest discover -s tests -v)
 (cd frontend && npm run build)
 ```
 
 The default backend suite uses fixture adapters for fast coverage. Set `PDF2MD_TEST_PDF` to an absolute path to a real multipage PDF containing figures to include the CPU Docling integration tests. Install Docling and provision its model artifacts first. Optionally set `PDF2MD_TEST_FIGURE_REFERENCE` to a label found in the chosen source PDF.
 
 ```bash
-(cd backend && PDF2MD_TEST_PDF=/absolute/path/to/technical.pdf python -m unittest discover -s tests -v)
+(cd backend && PDF2MD_TEST_PDF=/absolute/path/to/technical.pdf .venv/bin/python -m unittest discover -s tests -v)
 ```
 
 With Vite and a CPU FastAPI backend running, use the browser suite to verify the same workflow through the UI. It requires [agent-browser](https://agent-browser.dev/) with Chromium. Set `AGENT_BROWSER_BIN` if the executable is outside your PATH. Setting `PDF2MD_BROWSER_URL` overrides the default of `http://127.0.0.1:5173`.
@@ -89,22 +120,23 @@ Run each representative PDF in a separate process to measure one cold conversion
 
 ```bash
 (cd backend && PYTHONPATH=. DOCLING_DEVICE=cpu DOCLING_NUM_THREADS=4 \
-  python tests/benchmark_conversion.py /absolute/path/to/technical.pdf)
+  .venv/bin/python tests/benchmark_conversion.py /absolute/path/to/technical.pdf)
 ```
 
 The benchmark reports stage timings, process peak RSS, ZIP time, and output checksums. The browser test reports time until the Markdown preview appears. See the [local validation report](docs/local-validation.md) for measurements and the [DGX Spark runbook](docs/dgx-spark.md) for target checks.
 
 ## Docker and DGX Spark
 
-For a local Docker Compose deployment in CPU mode, run from the repository root.
+Docker starts FastAPI and Nginx inside the containers. For a local CPU deployment with Docker and Compose installed, run from the repository root.
 
 ```bash
 docker compose up --build -d
+docker compose ps
 ```
 
-The web service defaults to port `8085`. Set `PDF2MD_WEB_PORT` to a free host port and `PDF2MD_WEB_BIND` to the appropriate LAN IP or `127.0.0.1` for local-only access. The API stays on the stack's internal network.
+Check startup with `curl -fsS http://127.0.0.1:8085/api/engines`. If the containers are still starting, wait and retry. Once it returns JSON, open [http://127.0.0.1:8085](http://127.0.0.1:8085). Set `PDF2MD_WEB_PORT` to a free host port and `PDF2MD_WEB_BIND` to the appropriate LAN IP or `127.0.0.1` for local-only access. Use the configured address in the browser and API check. The API stays on the stack's internal network.
 
-The [DGX Spark deployment runbook](docs/dgx-spark.md) records the local acceptance gate and the subsequent ARM64, Portainer, and CUDA checks.
+For first use on DGX Spark, start with the [host preflight and Portainer deployment commands](docs/dgx-spark.md#host-preflight). Build the native ARM64 CPU stack first, then use the runbook's CUDA checks if enabling GPU acceleration.
 
 ## Important limitations for the first iteration
 
