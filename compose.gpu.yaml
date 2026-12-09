@@ -1,8 +1,6 @@
 services:
   api:
-    build:
-      args:
-        PDF2MD_TORCH_BUILD: cu130
+    image: "${PDF2MD_GPU_API_IMAGE:?Set the local CUDA image tag for GPU qualification}"
     environment:
       DOCLING_DEVICE: cuda
       NVIDIA_DRIVER_CAPABILITIES: compute,utility

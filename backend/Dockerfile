@@ -11,6 +11,10 @@ RUN case "$PDF2MD_TORCH_BUILD" in \
       *) echo "PDF2MD_TORCH_BUILD must be default or cu130" >&2; exit 1 ;; \
     esac && pip check
 COPY app ./app
-ENV APP_DATA=/data PYTHONUNBUFFERED=1
+RUN groupadd --gid 10001 pdf2md && useradd --uid 10001 --gid 10001 --create-home pdf2md \
+    && install -d -m 0750 -o pdf2md -g pdf2md /data /home/pdf2md/.cache \
+    && touch /data/.volume-seed /home/pdf2md/.cache/.volume-seed
+ENV APP_DATA=/data HOME=/home/pdf2md XDG_CACHE_HOME=/home/pdf2md/.cache PYTHONUNBUFFERED=1 PYTHONDONTWRITEBYTECODE=1
+USER 10001:10001
 EXPOSE 8000
 CMD ["uvicorn", "app.main:app", "--host", "0.0.0.0", "--port", "8000", "--workers", "1"]

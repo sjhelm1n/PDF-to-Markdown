@@ -12,6 +12,8 @@ Status terms used below:
 
 An item marked implemented is based on source and configuration inspection, not proof that it has been exercised on every target platform.
 
+Phase 1C establishes a working, isolated CPU deployment on DGX Spark. Phase 1C.3 prepares the two-container configuration and operator runbook. The operator builds and validates native ARM64 images using public or generated fixtures. Phase 1D covers production hardening, including a dedicated conversion worker and hard job limits. CUDA qualification is a separate milestone.
+
 ## Product Summary
 
 PDF to Markdown is an open-source, self-hosted application for converting PDF maintenance documents into reviewable Markdown and lossless PNG figure assets. Its primary workflow prepares a faithful, human-reviewed export for manual ingestion into an Open WebUI RAG knowledge base.
@@ -47,8 +49,8 @@ The primary deployment target is Docker Standalone on NVIDIA DGX OS, managed thr
 │   ├── tests/              Engine, Docling adapter, and FastAPI regression tests
 │   ├── Dockerfile          Python 3.12 service image
 │   └── requirements.txt    FastAPI, Uvicorn, multipart, and Docling constraints
-├── compose.yaml            CPU deployment, resource settings, and persistent volumes
-├── compose.gpu.yaml        Optional CUDA build and API GPU reservation
+├── compose.yaml            Image-only CPU pilot, resource settings, and persistent volumes
+├── compose.gpu.yaml        Unqualified CUDA candidate image and GPU reservation
 ├── docs/dgx-spark.md       Portainer deployment and on-device validation runbook
 ├── README.md               Setup, deployment guidance, and current limitations
 ├── LICENSE                 Apache License 2.0
@@ -91,7 +93,7 @@ This is a two-service application, not a monorepo with independently versioned p
 | Manual Open WebUI RAG workflow | Implemented by boundary | Export is manual and there is no Open WebUI API integration. The starter correctly warns that Markdown upload alone does not guarantee image resolution. |
 | No database | Implemented | Job state and artifacts are filesystem files and JSON. |
 | No cloud inference | Implemented in Docling configuration | `enable_remote_services` is false. Initial model artifact download may still require network preparation and is not remote inference. |
-| Docker Compose deployment | Partial | CPU Compose and an optional NVIDIA GPU override provide persistent job/cache volumes, a configurable web port, and API resource settings. Native production image builds, CUDA-backed Docling, and Portainer operation on DGX Spark require target validation. |
+| Docker Compose deployment | Partial | Image-only CPU stack with non-root services, loopback frontend publication, a project-scoped bridge, and Compose-managed job and model volumes. Native builds and Portainer operation require target validation. |
 | Automated tests | Partial | Backend and browser suites cover the real CPU Docling workflow and corrupt input, alongside fixture-based engine regressions. Deployment verification and coverage for remaining MVP review behavior are pending. |
 
 ### Phase 1 Engine Discovery and Compatibility
@@ -348,7 +350,7 @@ Archive entries are emitted in deterministic lexical order with fixed safe relat
 - Docker Compose starts the frontend, backend, persistent job volume, and local model cache needed by the enabled adapter.
 - Nginx serves the SPA, applies the upload limit, preserves SPA fallback, and proxies API requests with a conversion-appropriate timeout.
 - Both production images must build and run natively as `linux/arm64`. Publish or retain an AMD64 CPU build where dependencies allow.
-- Portainer deploys a dedicated Docker Standalone stack using prebuilt images. Keep the API internal and select a free web host port on the DGX Spark already running Portainer, Open WebUI, and Ollama.
+- Portainer deploys the `pdf-to-markdown` Docker Standalone stack using prebuilt images. The frontend is published on loopback for access through an SSH tunnel. The API has no published host port and uses the project bridge. Docling initializes its model cache on the first fixture conversion. Verify cached conversion with Hugging Face offline mode enabled.
 - Preserve per-stack application data and model cache volumes across container recreation.
 - The optional GPU deployment uses NVIDIA Container Toolkit and an explicit CUDA PyTorch build. The GB10 reports compute capability 12.1. Qualify the exact image, host driver, and Docling model workload on the Spark before declaring GPU support. [NVIDIA compute capability table](https://developer.nvidia.com/cuda/gpus)
 - Keep CPU mode usable without NVIDIA device access. Follow the [DGX Spark deployment runbook](docs/dgx-spark.md) for the configuration and validation commands.
@@ -408,7 +410,7 @@ The target test suite includes:
 - golden conversion fixtures that are small, redistributable, and cover text, headings, tables, warnings, multi-page structure, embedded raster images, and vector figures;
 - end-to-end tests from browser upload through archive inspection, asserting no unexpected network destination is contacted;
 - container smoke tests for reverse proxy, persistence, restart recovery, and CPU mode;
-- a documented DGX Spark ARM64/Portainer run that checks image architecture, host and container device access, a PyTorch CUDA computation, Docling conversion on CUDA, and persistence across recreation. Record CPU and AMD64 verification separately when claimed.
+- a documented native ARM64 CPU and Portainer run that checks image architecture, isolated networking, offline Docling conversion, and persistence across recreation. When pursuing separate GPU qualification, also check container device access, a PyTorch CUDA computation, and actual Docling CUDA conversion.
 
 Tests must compare source-grounded structure and artifact integrity. They must not use generated semantic interpretations as expected output.
 
@@ -428,7 +430,7 @@ The MVP is accepted when all of the following are demonstrated:
 10. The ZIP contains exactly the documented safe artifact classes, including `manual.md`, `metadata.json`, `image-index.json`, and referenced PNGs, with no source PDF, host path, secret, or temporary engine output by default.
 11. The reviewed ZIP is suitable for the documented manual Open WebUI RAG ingestion workflow; the application makes no claim that Open WebUI will automatically serve or understand relative image assets.
 12. Relevant automated unit, API, frontend, golden, end-to-end, and container tests pass, and their commands are documented.
-13. The Compose stack runs through Portainer on DGX Spark with native ARM64 images, logs and exports from a verified CUDA-backed Docling conversion, and persistent job and cache volumes. Verify that the chosen limits leave enough capacity for Open WebUI and Ollama. Record a compatible CPU configuration where upstream dependencies permit.
+13. The Compose stack runs through Portainer on DGX Spark with native ARM64 CPU images, a verified cached-model Docling conversion and export, and persistent job and model volumes. Verify effective resource limits and continued operation of the existing Spark services. Worker isolation, hard job deadlines, and CUDA qualification are separate from Phase 1C.
 14. Known fidelity, security, resource, and model-license limitations are visible in operator documentation.
 
 ## Future Enhancements

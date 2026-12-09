@@ -127,16 +127,9 @@ The benchmark reports stage timings, process peak RSS, ZIP time, and output chec
 
 ## Docker and DGX Spark
 
-Docker starts FastAPI and Nginx inside the containers. For a local CPU deployment with Docker and Compose installed, run from the repository root.
+The [DGX Spark CPU deployment runbook](docs/dgx-spark.md) covers native ARM64 builds, Portainer, model cache initialization, and validation. The two non-root services share a project-scoped Docker network. Nginx publishes Spark loopback port 8085 for SSH tunnel access. FastAPI has no published host port. Compose manages the job and model cache volumes.
 
-```bash
-docker compose up --build -d
-docker compose ps
-```
-
-Check startup with `curl -fsS http://127.0.0.1:8085/api/engines`. If the containers are still starting, wait and retry. Once it returns JSON, open [http://127.0.0.1:8085](http://127.0.0.1:8085). Set `PDF2MD_WEB_PORT` to a free host port and `PDF2MD_WEB_BIND` to the appropriate LAN IP or `127.0.0.1` for local-only access. Use the configured address in the browser and API check. The API stays on the stack's internal network.
-
-For first use on DGX Spark, start with the [host preflight and Portainer deployment commands](docs/dgx-spark.md#host-preflight). Build the native ARM64 CPU stack first, then use the runbook's CUDA checks if enabling GPU acceleration.
+Use public or generated PDFs for the first conversion, then enable Hugging Face offline mode and repeat the conversion. The pilot requires native Spark validation. [.env.example](.env.example) documents the release tag and pilot settings. Use the Vite and FastAPI commands above for source development. Production hardening and CUDA qualification follow separately.
 
 ## Important limitations for the first iteration
 

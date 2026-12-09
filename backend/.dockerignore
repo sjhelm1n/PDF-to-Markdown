@@ -1,0 +1,7 @@
+**
+!Dockerfile
+!requirements-linux-cpu.lock
+!requirements-linux-cu130.lock
+!app/
+!app/**/
+!app/**/*.py
